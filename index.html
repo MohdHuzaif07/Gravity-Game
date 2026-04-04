@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon-Drift</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            font-family: sans-serif;
+        }
+        #game-container {
+            box-shadow: 0 0 30px rgba(0, 255, 255, 0.4);
+            border: 2px solid #00ffff;
+        }
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@700&display=swap');
+    </style>
+</head>
+<body>
+    <div id="game-container"></div>
+    <script>
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function playBeep() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(440, audioCtx.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(880, audioCtx.currentTime + 0.1);
+            gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            oscillator.start();
+            oscillator.stop(audioCtx.currentTime + 0.1);
+        }
+
+        function playCrashSound() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            oscillator.type = 'sawtooth';
+            oscillator.frequency.setValueAtTime(100, audioCtx.currentTime);
+            oscillator.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + 0.3);
+            gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            oscillator.start();
+            oscillator.stop(audioCtx.currentTime + 0.3);
+        }
+
+        class MainScene extends Phaser.Scene {
+            constructor() {
+                super('MainScene');
+            }
+
+            create() {
+                this.isGameOver = false;
+                this.gameSpeed = 300;
+                this.gravityDirection = 1;
+                this.inAntiGrav = false;
+                
+                this.events = [];
+
+                // 1. Create Grid Background (Procedural texture)
+                const gridGfx = this.make.graphics();
+                gridGfx.lineStyle(2, 0x00ffff, 0.2);
+                for (let i = 0; i < 800; i += 40) {
+                    gridGfx.moveTo(i, 0); gridGfx.lineTo(i, 600);
+                }
+                for (let i = 0; i < 600; i += 40) {
+                    gridGfx.moveTo(0, i); gridGfx.lineTo(800, i);
+                }
+                gridGfx.generateTexture('grid', 800, 600);
+                gridGfx.destroy();
+                this.grid = this.add.tileSprite(400, 300, 800, 600, 'grid');
+
+                // 2. Create Bounds
+                const boundGfx = this.make.graphics();
+                boundGfx.fillStyle(0x00ffff, 1);
+                boundGfx.fillRect(0, 0, 800, 20);
+                boundGfx.generateTexture('bound', 800, 20);
+                boundGfx.destroy();
+
+                this.floor = this.physics.add.staticGroup();
+                this.floor.create(400, 590, 'bound');
+                this.ceiling = this.physics.add.staticGroup();
+                this.ceiling.create(400, 10, 'bound');
+
+                // 3. Create Player ("Gravity Bot")
+                const botGfx = this.make.graphics();
+                botGfx.fillStyle(0xff00ff, 1);
+                botGfx.fillRect(0, 0, 32, 32);
+                botGfx.lineStyle(2, 0xffffff, 1);
+                botGfx.strokeRect(0, 0, 32, 32);
+                botGfx.fillStyle(0x00ffff, 1);
+                botGfx.fillRect(20, 8, 8, 8); // Bot "eye"
+                botGfx.generateTexture('bot', 32, 32);
+                botGfx.destroy();
+
+                this.player = this.physics.add.sprite(150, 300, 'bot');
+                this.player.setCollideWorldBounds(true);
+                this.physics.add.collider(this.player, this.floor);
+                this.physics.add.collider(this.player, this.ceiling);
+                this.physics.world.gravity.y = 600;
+
+                // 4. Create Obstacles (Procedural vectors)
+                const triGfx = this.make.graphics();
+                triGfx.fillStyle(0xffff00, 1);
+                triGfx.fillTriangle(16, 0, 32, 32, 0, 32);
+                triGfx.lineStyle(2, 0xffffff, 1);
+                triGfx.strokeTriangle(16, 0, 32, 32, 0, 32);
+                triGfx.generateTexture('spike', 32, 32);
+                triGfx.destroy();
+
+                const rectGfx = this.make.graphics();
+                rectGfx.fillStyle(0xff00ff, 1);
+                rectGfx.fillRect(0, 0, 24, 80);
+                rectGfx.lineStyle(2, 0x00ffff, 1);
+                rectGfx.strokeRect(0, 0, 24, 80);
+                rectGfx.generateTexture('block', 24, 80);
+                rectGfx.destroy();
+
+                this.obstacles = this.physics.add.group({ allowGravity: false, immovable: true });
+                for(let i=0; i<6; i++) {
+                    this.spawnObstacle(); 
+                }
+
+                this.physics.add.overlap(this.player, this.obstacles, this.hitObstacle, null, this);
+
+                // 5. Anti-Gravity Zones
+                const zoneGfx = this.make.graphics();
+                zoneGfx.fillStyle(0x00ff00, 0.2);
+                zoneGfx.fillRect(0, 0, 80, 560);
+                zoneGfx.lineStyle(2, 0x00ff00, 0.8);
+                zoneGfx.strokeRect(0, 0, 80, 560);
+                zoneGfx.generateTexture('agZone', 80, 560);
+                zoneGfx.destroy();
+
+                this.antiGravZones = this.physics.add.group({ allowGravity: false, immovable: true });
+                this.physics.add.overlap(this.player, this.antiGravZones, this.enterZone, null, this);
+                
+                this.events.push(this.time.addEvent({
+                    delay: 15000,
+                    callback: () => {
+                        if (!this.isGameOver) this.spawnZone();
+                    },
+                    loop: true
+                }));
+
+                // 6. Interaction
+                this.input.on('pointerdown', this.flipGravity, this);
+                this.input.keyboard.on('keydown-SPACE', this.flipGravity, this);
+
+                // 7. Score System
+                this.score = 0;
+                this.scoreText = this.add.text(16, 26, 'SCORE: 0', { fontSize: '24px', fill: '#00ffff', fontFamily: 'Orbitron' });
+                
+                let highScore = localStorage.getItem('neonDriftHighScore') || 0;
+                this.highScoreText = this.add.text(16, 56, 'HIGH SCORE: ' + highScore, { fontSize: '20px', fill: '#ff00ff', fontFamily: 'Orbitron' });
+
+                this.events.push(this.time.addEvent({
+                    delay: 100,
+                    callback: () => {
+                        if (!this.isGameOver) {
+                            this.score += 1;
+                            this.scoreText.setText('SCORE: ' + this.score);
+                        }
+                    },
+                    loop: true
+                }));
+
+                // 8. Speed Scaling Algo
+                this.events.push(this.time.addEvent({
+                    delay: 10000,
+                    callback: () => {
+                        if (!this.isGameOver) {
+                            this.gameSpeed *= 1.05;
+                            this.obstacles.getChildren().forEach(o => {
+                                if (o.active) o.body.velocity.x = -this.gameSpeed;
+                            });
+                            this.antiGravZones.getChildren().forEach(z => {
+                                if (z.active) z.body.velocity.x = -this.gameSpeed;
+                            });
+                            
+                            const txt = this.add.text(400, 300, 'SPEED UP!', { fontSize: '40px', fill: '#ffff00', fontFamily: 'Orbitron' }).setOrigin(0.5);
+                            this.tweens.add({
+                                targets: txt,
+                                alpha: 0,
+                                y: 250,
+                                duration: 1000,
+                                onComplete: () => txt.destroy()
+                            });
+                        }
+                    },
+                    loop: true
+                }));
+            }
+
+            spawnObstacle() {
+                let isTop = Phaser.Math.Between(0, 1) === 0;
+                let type = Phaser.Math.Between(0, 1) === 0 ? 'spike' : 'block';
+                let obs = this.obstacles.getFirstDead(false);
+                
+                let max_x = 800;
+                this.obstacles.getChildren().forEach(o => {
+                    if (o.active && o.x > max_x) max_x = o.x;
+                });
+                let x = max_x + Phaser.Math.Between(300, 600);
+                
+                let y = type === 'spike' ? (isTop ? 36 : 564) : (isTop ? 60 : 540);
+                
+                if (obs) {
+                    obs.setTexture(type);
+                    obs.enableBody(true, x, y, true, true);
+                } else {
+                    obs = this.obstacles.create(x, y, type);
+                }
+                
+                obs.setOrigin(0.5, 0.5);
+                obs.setFlipY(isTop);
+                obs.body.setSize(obs.width, obs.height);
+                obs.body.updateFromGameObject();
+                obs.body.velocity.x = -this.gameSpeed;
+            }
+
+            spawnZone() {
+                let zone = this.antiGravZones.getFirstDead(false);
+                let max_x = 800;
+                this.obstacles.getChildren().forEach(o => {
+                    if (o.active && o.x > max_x) max_x = o.x;
+                });
+                let x = max_x + Phaser.Math.Between(300, 500);
+                
+                if (zone) {
+                    zone.enableBody(true, x, 300, true, true);
+                } else {
+                    zone = this.antiGravZones.create(x, 300, 'agZone');
+                }
+                zone.body.velocity.x = -this.gameSpeed;
+            }
+
+            flipGravity() {
+                if (this.isGameOver || this.inAntiGrav) return;
+                
+                this.gravityDirection *= -1;
+                this.physics.world.gravity.y = 600 * this.gravityDirection;
+                
+                this.tweens.add({
+                    targets: this.player,
+                    angle: this.player.angle + 180,
+                    duration: 150,
+                    ease: 'Linear'
+                });
+                
+                playBeep();
+            }
+
+            enterZone(player, zone) {
+                if (this.inAntiGrav) return;
+                this.inAntiGrav = true;
+                
+                zone.disableBody(true, true);
+                
+                let flashes = this.time.addEvent({
+                    delay: 200,
+                    callback: () => {
+                        if(this.isGameOver) return;
+                        this.physics.world.gravity.y = Phaser.Math.Between(-800, 800);
+                        this.player.setFlipY(this.physics.world.gravity.y < 0);
+                        this.cameras.main.flash(100, 0, 255, 0, 0.2);
+                    },
+                    loop: true
+                });
+                
+                const txt = this.add.text(400, 100, 'ANTI-GRAVITY ZONE!', { fontSize: '30px', fill: '#00ff00', fontFamily: 'Orbitron' }).setOrigin(0.5);
+                
+                this.time.delayedCall(3000, () => {
+                    flashes.remove();
+                    this.inAntiGrav = false;
+                    txt.destroy();
+                    this.physics.world.gravity.y = 600 * this.gravityDirection;
+                    this.player.setFlipY(false); // Reset visual flip
+                });
+            }
+
+            hitObstacle(player, obstacle) {
+                if (this.isGameOver) return;
+                this.isGameOver = true;
+                
+                this.physics.pause();
+                this.player.setTint(0xff0000);
+                
+                if (this.score > (localStorage.getItem('neonDriftHighScore') || 0)) {
+                    localStorage.setItem('neonDriftHighScore', this.score);
+                }
+
+                playCrashSound();
+                this.cameras.main.shake(300, 0.02);
+
+                this.time.delayedCall(1500, () => {
+                    this.events.forEach(e => e.remove());
+                    this.scene.restart();
+                });
+            }
+
+            update(time, delta) {
+                if (this.isGameOver) return;
+
+                // Sync grid background moving
+                this.grid.tilePositionX += (this.gameSpeed * delta) / 1000;
+
+                // Lock player X to prevent pushing backwards by accident
+                if (this.player.x !== 150) this.player.x = 150;
+
+                // Pool obstacles
+                this.obstacles.getChildren().forEach(obs => {
+                    if (obs.active && obs.x < -50) {
+                        obs.disableBody(true, true);
+                        this.spawnObstacle();
+                    }
+                });
+
+                // Pool zones
+                this.antiGravZones.getChildren().forEach(zone => {
+                    if (zone.active && zone.x < -100) {
+                        zone.disableBody(true, true);
+                    }
+                });
+            }
+        }
+
+        const config = {
+            type: Phaser.AUTO,
+            width: 800,
+            height: 600,
+            parent: 'game-container',
+            backgroundColor: '#0a0a1a',
+            physics: {
+                default: 'arcade',
+                arcade: {
+                    gravity: { y: 600 },
+                    debug: false
+                }
+            },
+            scene: MainScene
+        };
+
+        const game = new Phaser.Game(config);
+    </script>
+</body>
+</html>
